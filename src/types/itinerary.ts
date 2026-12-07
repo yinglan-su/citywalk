@@ -61,6 +61,7 @@ export interface DiningAlternative {
   elderKidSuitability?: string;
   perPersonBudget: string;
   addressOrDropOff?: string;
+  coordinates?: [number, number];
   image?: string;
   photoTip?: string;
   googleRating?: string;
@@ -76,6 +77,7 @@ export interface DiningCard {
   elderKidSuitability: string; // e.g. "清淡少油，有包厢，免排队建议"
   perPersonBudget: string;
   addressOrDropOff: string;
+  coordinates?: [number, number];
   image?: string;
   photoTip?: string;
   googleRating?: string;

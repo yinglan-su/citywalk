@@ -2,6 +2,11 @@ import { Type } from "@google/genai";
 import { TravelPlan, WizardConfig } from "@/types/itinerary";
 import { enrichPlanImages } from "@/lib/image-resolver";
 import {
+  inferSpotCoordinates,
+  normalizeLatLng,
+  resolveCityReferenceCenter,
+} from "@/lib/geo-utils";
+import {
   FALLBACK_MODELS,
   generateStructuredGeminiJson,
   getGeminiApiKey,
@@ -114,6 +119,11 @@ const diningCardSchema = {
     },
     perPersonBudget: { type: Type.STRING, description: "e.g. ¥60 - ¥100 / 人 or $15 - $25 / person" },
     addressOrDropOff: { type: Type.STRING },
+    coordinates: {
+      type: Type.ARRAY,
+      items: { type: Type.NUMBER },
+      description: "Exact [latitude, longitude] of the restaurant in WGS84 decimal degrees (latitude first, e.g. [35.6717, 139.7649])",
+    },
     googleRating: { type: Type.STRING, description: "e.g. 4.6★ (Google Reviews)" },
     googleMapsUrl: { type: Type.STRING, description: "Google Maps direct link or query" },
     dianpingUrl: { type: Type.STRING, description: "Dianping link if in China" },
@@ -126,6 +136,7 @@ const diningCardSchema = {
     "elderKidSuitability",
     "perPersonBudget",
     "addressOrDropOff",
+    "coordinates",
   ],
 };
 
@@ -316,8 +327,9 @@ CRITICAL PLANNING RULES:
 5. GASTRONOMY / DINING:
    - Provide real, well-regarded restaurants with signature dishes to order, per-person budget in RMB, and specific dietary suitability notes for elders/kids.
 
-6. ACCURATE MAP COORDINATES:
-   - For every attraction and daily center, provide realistic [latitude, longitude] in WGS84/GCJ02 decimal format suitable for Leaflet/AMap rendering.
+6. ACCURATE MAP COORDINATES (EVERY PIN MUST DROP ACCURATELY):
+   - For EVERY timeline activity, EVERY dining card (lunch, dinner), and EVERY daily mapConfig.center, you MUST provide exact, distinct [latitude, longitude] in WGS84 decimal degrees (LATITUDE FIRST, LONGITUDE SECOND — e.g. Tokyo Station is [35.6812, 139.7671], NEVER [139.7671, 35.6812], NEVER [0, 0]).
+   - Do NOT reuse identical coordinates across different attractions or restaurants; give each venue its true street-level [lat, lng] so every stop drops a distinct pin on the map.
 
 7. PRECISE VENUE CLOSURE CALIBRATION (DO NOT BLANKET-ASSUME EVERYTHING CLOSES ON MONDAYS):
    - Travelers frequently encounter unexpected closures when schedules are planned naively.
@@ -424,20 +436,82 @@ function resolveStopId(stop: string, timeline?: any[], allDays?: any[]): string 
   return stop;
 }
 
-// Helper to normalize timeline format (convert {activity: ...} or {transit: ...} to flat items)
-function normalizeDays(days: any[]): any[] {
+// Helper to normalize timeline format, guarantee item.type, and validate/heal [lat, lng] coordinates
+function normalizeDays(days: any[], destinationText?: string): any[] {
+  const cityRef = resolveCityReferenceCenter(destinationText);
+
   const normalized = (days || []).map((day: any) => {
+    const dayCenter =
+      normalizeLatLng(day.mapConfig?.center, cityRef) || cityRef || null;
+
     const flatTimeline: any[] = [];
     if (Array.isArray(day.timeline)) {
       for (const item of day.timeline) {
-        if (item.activity) flatTimeline.push(item.activity);
-        else if (item.transit) flatTimeline.push(item.transit);
-        else if (item.type) flatTimeline.push(item);
+        if (!item) continue;
+        // NOTE: Do NOT use `else if` between item.activity and item.transit —
+        // Gemini can pack both into one timeline wrapper object!
+        if (item.activity) {
+          flatTimeline.push({ ...item.activity, type: "activity" });
+        }
+        if (item.transit) {
+          flatTimeline.push({ ...item.transit, type: "transit" });
+        }
+        if (!item.activity && !item.transit && (item.type || item.name)) {
+          const inferredType =
+            item.type === "transit" || (item.fromStop && item.toStop && !item.name)
+              ? "transit"
+              : "activity";
+          flatTimeline.push({ ...item, type: inferredType });
+        }
       }
     }
+
+    let firstValidActCoords: [number, number] | null = null;
+    for (const item of flatTimeline) {
+      if (item.type === "activity") {
+        const valid =
+          normalizeLatLng(item.coordinates, dayCenter || cityRef) ||
+          inferSpotCoordinates(
+            `${item.name || ""} ${item.dropOffPoint || ""} ${item.description || ""}`,
+            destinationText,
+            dayCenter
+          );
+        if (valid) {
+          item.coordinates = valid;
+          if (!firstValidActCoords) firstValidActCoords = valid;
+        }
+      }
+    }
+
+    const effectiveDayCenter =
+      dayCenter || firstValidActCoords || cityRef || [35.6812, 139.7671];
+
+    // Normalize meal coordinates so lunch/dinner also drop accurate pins
+    const meals = day.meals ? { ...day.meals } : {};
+    for (const mealKey of ["lunch", "dinner", "supperOrSnack"] as const) {
+      const meal = meals[mealKey];
+      if (meal) {
+        const validMealCoords =
+          normalizeLatLng(meal.coordinates, effectiveDayCenter) ||
+          inferSpotCoordinates(
+            `${meal.restaurantName || ""} ${meal.addressOrDropOff || ""}`,
+            destinationText,
+            null
+          );
+        if (validMealCoords) {
+          meals[mealKey] = { ...meal, coordinates: validMealCoords };
+        }
+      }
+    }
+
     return {
       ...day,
+      mapConfig: {
+        center: effectiveDayCenter,
+        zoom: day.mapConfig?.zoom || 13,
+      },
       timeline: flatTimeline,
+      meals,
     };
   });
 
@@ -468,7 +542,7 @@ export async function generateTravelPlan(config: WizardConfig): Promise<TravelPl
 
   // Parse structured JSON
   const rawObj = JSON.parse(rawText);
-  const normalizedDays = normalizeDays(rawObj.days);
+  const normalizedDays = normalizeDays(rawObj.days, config.destinations);
 
   const travelPlan: TravelPlan = {
     id: `trip_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -487,7 +561,9 @@ export async function generateTravelPlan(config: WizardConfig): Promise<TravelPl
     emergencyContacts: rawObj.emergencyContacts || [],
   };
 
-  return enrichPlanImages(travelPlan, config.destinations);
+  return enrichPlanImages(travelPlan, config.destinations, {
+    repairDuplicates: true,
+  });
 }
 
 function parseTargetDay(instruction: string, activeDayIndex?: number, totalDays = 1): number | null {
@@ -557,7 +633,8 @@ Please return the updated Day ${targetDay.dayNumber} JSON adhering to the schema
 
       if (rawDayText) {
         const rawDayObj = JSON.parse(rawDayText);
-        const normalizedDay = normalizeDays([rawDayObj])[0];
+        const destStr = existingPlan.meta?.destinations?.join(" + ");
+        const normalizedDay = normalizeDays([rawDayObj], destStr)[0];
         const updatedDays = [...existingPlan.days];
         updatedDays[targetDayIndex] = {
           ...targetDay,
@@ -565,10 +642,14 @@ Please return the updated Day ${targetDay.dayNumber} JSON adhering to the schema
           dayNumber: targetDay.dayNumber,
         };
 
-        return enrichPlanImages({
-          ...existingPlan,
-          days: updatedDays,
-        });
+        return enrichPlanImages(
+          {
+            ...existingPlan,
+            days: updatedDays,
+          },
+          destStr,
+          { repairDuplicates: true }
+        );
       }
     } catch (err) {
       console.warn("Single-day tweak failed, falling back to full-plan tweak:", err);
@@ -606,7 +687,11 @@ Please apply this instruction: "${instruction}" and return the updated TravelPla
   });
 
   const rawObj = JSON.parse(rawText);
-  const normalizedDays = normalizeDays(rawObj.days || existingPlan.days);
+  const destStr = existingPlan.meta?.destinations?.join(" + ");
+  const normalizedDays = normalizeDays(
+    rawObj.days || existingPlan.days,
+    destStr
+  );
 
   const updatedPlan: TravelPlan = {
     ...existingPlan,
@@ -620,5 +705,5 @@ Please apply this instruction: "${instruction}" and return the updated TravelPla
     emergencyContacts: rawObj.emergencyContacts || existingPlan.emergencyContacts,
   };
 
-  return enrichPlanImages(updatedPlan);
+  return enrichPlanImages(updatedPlan, destStr, { repairDuplicates: true });
 }

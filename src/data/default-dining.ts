@@ -1,5 +1,6 @@
-import { DiningAlternative, TravelPlan } from "@/types/itinerary";
+import { DiningAlternative } from "@/types/itinerary";
 import { Locale } from "@/lib/i18n";
+import { resolveDiningImage } from "@/lib/image-resolver";
 
 export interface CuratedDiningEntry {
   restaurantNameZh: string;
@@ -171,7 +172,7 @@ export const CITY_DINING_ALTERNATIVES: Record<string, CuratedDiningEntry[]> = {
       elderKidSuitabilityEn: "Calm garden tearoom, mild delicate natural flavors",
       perPersonBudgetZh: "¥450 - ¥800 / 人",
       perPersonBudgetEn: "$65 - $115 / person",
-      image: "/images/spot_kyoto_zen.jpg",
+      image: "https://images.unsplash.com/photo-1498654896293-37aacf113fd9?auto=format&fit=crop&w=1200&q=80",
       photoTipZh: "木制漆器中金黄流心瓢亭玉子特写",
       photoTipEn: "Golden soft-boiled egg in lacquerware bowl",
     },
@@ -189,6 +190,53 @@ export const CITY_DINING_ALTERNATIVES: Record<string, CuratedDiningEntry[]> = {
       image: "/images/spot_yj_wenmian.jpg",
       photoTipZh: "竹筒中浮起的热汤叶与木勺特写",
       photoTipEn: "Silken yuba tofu skin lifted with wooden spoon",
+    },
+  ],
+  "东京": [
+    {
+      restaurantNameZh: "银座久兵卫 (Ginza Kyubey · 江户前寿司老铺)",
+      restaurantNameEn: "Ginza Kyubey (Edomae Sushi Institution)",
+      cuisineStyleZh: "传承八十年江户前手握寿司 · 午市套餐亲民",
+      cuisineStyleEn: "Classic 80-year Edomae nigiri sushi counter",
+      recommendedDishesZh: ["大腹金枪鱼手握 [大トロ握り]", "北海道海胆军舰 [雲丹]", "玉子烧与赤味噌汤"],
+      recommendedDishesEn: ["Otoro Fatty Tuna Nigiri [大トロ]", "Hokkaido Uni [雲丹]", "Tamagoyaki & Red Miso Soup"],
+      elderKidSuitabilityZh: "设一楼无台阶吧台与舒适餐桌椅，醋饭温润松软极易入口",
+      elderKidSuitabilityEn: "Ground-floor elevator access & table seating, warm melt-in-mouth sushi",
+      perPersonBudgetZh: "¥380 - ¥750 / 人",
+      perPersonBudgetEn: "$55 - $110 / person",
+      image: "https://images.unsplash.com/photo-1579871494447-9811cf80d66c?auto=format&fit=crop&w=1200&q=80",
+      photoTipZh: "桧木寿司台上晶莹透亮的江户前手握特写",
+      photoTipEn: "Glossy Edomae nigiri served on hinoki cypress counter",
+    },
+    {
+      restaurantNameZh: "人形町今半 (Ningyocho Imahan · 百年黑毛和牛寿喜烧)",
+      restaurantNameEn: "Ningyocho Imahan (Century Wagyu Sukiyaki)",
+      cuisineStyleZh: "明治28年创立 · 专人桌边代煮黑毛和牛寿喜烧",
+      cuisineStyleEn: "Est. 1895 · Table-side A5 Kuroge Wagyu Sukiyaki",
+      recommendedDishesZh: ["特选黑毛和牛寿喜烧 [黒毛和牛すき焼き]", "滑嫩生食级蛋液蘸料", "松软滑蛋盖饭收尾 [ふわ玉ご飯]"],
+      recommendedDishesEn: ["A5 Wagyu Sukiyaki [すき焼き]", "Pasteurized Egg Dip", "Fluffy Egg Rice Finale [ふわ玉ご飯]"],
+      elderKidSuitabilityZh: "全程女将桌边代煮无需动手，和牛薄切软嫩甘甜，设宽敞椅座包厢",
+      elderKidSuitabilityEn: "Full table-side cooking service, ultra-tender sweet soy glaze, chair seating",
+      perPersonBudgetZh: "¥420 - ¥780 / 人",
+      perPersonBudgetEn: "$60 - $115 / person",
+      image: "https://images.unsplash.com/photo-1544025162-d76694265947?auto=format&fit=crop&w=1200&q=80",
+      photoTipZh: "雪花大理石纹黑毛和牛在铸铁浅锅中微沸收汁特写",
+      photoTipEn: "Marbled A5 Wagyu simmering in cast-iron sukiyaki pan",
+    },
+    {
+      restaurantNameZh: "五代目野田岩 (麻布本馆 · 二百年江户前蒸烤鳗鱼饭)",
+      restaurantNameEn: "Nodaiwa Azabu Honten (200-Year Unagi Heritage)",
+      cuisineStyleZh: "先蒸后炭烤去脂古法 · 软糯无刺鳗鱼重",
+      cuisineStyleEn: "200-year steamed & charcoal-grilled unagi",
+      recommendedDishesZh: ["招牌鳗重箱饭 [鰻重]", "清爽白烧鳗鱼 [志ら焼]", "温润鳗肝清汤 [肝吸い]"],
+      recommendedDishesEn: ["Lacquered Unaju Box [鰻重]", "Salt-Grilled Shirayaki [志ら焼]", "Clear Broth [肝吸い]"],
+      elderKidSuitabilityZh: "关东流先蒸透再微烤，油脂尽褪、软糯细腻且手工彻底挑净细刺",
+      elderKidSuitabilityEn: "Steamed before grilling for feather-soft, low-oil, meticulously deboned fillets",
+      perPersonBudgetZh: "¥260 - ¥450 / 人",
+      perPersonBudgetEn: "$38 - $65 / person",
+      image: "https://images.unsplash.com/photo-1580822184713-fc5400e7fe10?auto=format&fit=crop&w=1200&q=80",
+      photoTipZh: "黑金莳绘重箱揭盖瞬间琥珀色蒲烧鳗鱼光泽特写",
+      photoTipEn: "Amber-glazed unagi revealed inside antique lacquer box",
     },
   ],
   "成都": [
@@ -225,6 +273,15 @@ export const CITY_DINING_ALTERNATIVES: Record<string, CuratedDiningEntry[]> = {
   ],
 };
 
+const CITY_ALIASES: Record<string, string[]> = {
+  "东京": ["东京", "tokyo"],
+  "京都": ["京都", "kyoto"],
+  "成都": ["成都", "chengdu"],
+  "青岛": ["青岛", "qingdao"],
+  "厦门": ["厦门", "xiamen"],
+  "延吉": ["延吉", "yanji", "珲春", "hunchun"],
+};
+
 export function getDefaultDiningAlternatives(
   destinations: string[],
   currentRestaurantName: string,
@@ -232,8 +289,9 @@ export function getDefaultDiningAlternatives(
 ): DiningAlternative[] {
   let matchedCity = "";
   for (const dest of destinations) {
-    for (const city of Object.keys(CITY_DINING_ALTERNATIVES)) {
-      if (dest.includes(city) || city.includes(dest)) {
+    const lowerDest = dest.toLowerCase();
+    for (const [city, aliases] of Object.entries(CITY_ALIASES)) {
+      if (aliases.some((a) => lowerDest.includes(a) || a.includes(lowerDest))) {
         matchedCity = city;
         break;
       }
@@ -243,46 +301,50 @@ export function getDefaultDiningAlternatives(
 
   const entries = matchedCity ? CITY_DINING_ALTERNATIVES[matchedCity] : [];
   if (!entries || entries.length === 0) {
-    // Generic fallback if unknown city
+    // Generic fallback if unknown city (each given its own distinct food photo)
     const primaryDest = destinations[0] || (locale === "en" ? "Local" : "本地");
-    return [
-      {
-        restaurantName:
-          locale === "en"
-            ? `${primaryDest} Garden View Bistro`
-            : `${primaryDest} 园林景观私房菜`,
-        cuisineStyle:
-          locale === "en" ? "Fresh Local Flavors & Quiet Garden" : "地道风味 · 园林静谧舒适",
-        recommendedDishes:
-          locale === "en"
-            ? ["Signature Braised Specialty", "Slow-Cooked Soup", "Seasonal Greens"]
-            : ["招牌传统焖肉", "慢炖养生土鸡汤", "时令清炒时蔬"],
-        elderKidSuitability:
-          locale === "en"
-            ? "Mild natural seasoning, soft textures, peaceful seating"
-            : "清淡少油少盐，鸡汤温和养胃，无台阶平坦就餐",
-        perPersonBudget:
-          locale === "en" ? "$15 - $25 / person" : "¥80 - ¥120 / 人",
-      },
-      {
-        restaurantName:
-          locale === "en"
-            ? `${primaryDest} Heritage Flavor Eatery`
-            : `${primaryDest} 老字号传统特色名馆`,
-        cuisineStyle:
-          locale === "en" ? "Century Heritage Local Classic" : "百年非遗老味道 · 必吃地道特色",
-        recommendedDishes:
-          locale === "en"
-            ? ["Crispy Pork Cutlet", "Handmade Local Noodle", "Authentic Potstickers"]
-            : ["招牌香酥特色肉", "手工特色温面", "地道外酥里嫩水煎包"],
-        elderKidSuitability:
-          locale === "en"
-            ? "Comforting warm broth, soft noodles, highly palatable"
-            : "热汤面细软爽滑极易咀嚼，小吃外酥里嫩适口性好",
-        perPersonBudget:
-          locale === "en" ? "$10 - $18 / person" : "¥50 - ¥80 / 人",
-      },
-    ];
+    const used = new Set<string>();
+    const firstAlt: DiningAlternative = {
+      restaurantName:
+        locale === "en"
+          ? `${primaryDest} Garden View Bistro`
+          : `${primaryDest} 园林景观私房菜`,
+      cuisineStyle:
+        locale === "en" ? "Fresh Local Flavors & Quiet Garden" : "地道风味 · 园林静谧舒适",
+      recommendedDishes:
+        locale === "en"
+          ? ["Signature Braised Specialty", "Slow-Cooked Soup", "Seasonal Greens"]
+          : ["招牌传统焖肉", "慢炖养生土鸡汤", "时令清炒时蔬"],
+      elderKidSuitability:
+        locale === "en"
+          ? "Mild natural seasoning, soft textures, peaceful seating"
+          : "清淡少油少盐，鸡汤温和养胃，无台阶平坦就餐",
+      perPersonBudget:
+        locale === "en" ? "$15 - $25 / person" : "¥80 - ¥120 / 人",
+    };
+    firstAlt.image = resolveDiningImage(firstAlt, primaryDest, used);
+
+    const secondAlt: DiningAlternative = {
+      restaurantName:
+        locale === "en"
+          ? `${primaryDest} Heritage Noodle & Broth House`
+          : `${primaryDest} 老字号传统手工面馆`,
+      cuisineStyle:
+        locale === "en" ? "Century Heritage Local Classic" : "百年非遗老味道 · 必吃地道特色",
+      recommendedDishes:
+        locale === "en"
+          ? ["Handmade Local Noodle Soup", "Crispy Cutlet", "Steamed Dumplings"]
+          : ["手工特色热汤面", "招牌外酥里嫩小食", "现蒸鲜香饺点"],
+      elderKidSuitability:
+        locale === "en"
+          ? "Comforting warm broth, soft noodles, highly palatable"
+          : "热汤面细软爽滑极易咀嚼，小吃外酥里嫩适口性好",
+      perPersonBudget:
+        locale === "en" ? "$10 - $18 / person" : "¥50 - ¥80 / 人",
+    };
+    secondAlt.image = resolveDiningImage(secondAlt, primaryDest, used);
+
+    return [firstAlt, secondAlt];
   }
 
   // Filter out the current restaurant so alternatives don't duplicate

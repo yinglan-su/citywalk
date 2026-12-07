@@ -3,6 +3,7 @@ import { CURATED_PLANS_EN } from "@/data/curated-plans-en";
 import { Locale } from "./i18n";
 import { TravelPlan } from "@/types/itinerary";
 import { getDefaultHotelsForPlan } from "@/data/default-hotels";
+import { enrichPlanImages } from "@/lib/image-resolver";
 
 const APAC_PRIORITY_ORDER = [
   "curated_beijing_4d",
@@ -63,11 +64,16 @@ export function localizeCuratedPlan(plan: TravelPlan, locale: Locale): TravelPla
       };
     }
   }
-  if (!plan.hotelOptions || plan.hotelOptions.length === 0) {
+  const enriched = enrichPlanImages(
+    JSON.parse(JSON.stringify(plan)) as TravelPlan,
+    undefined,
+    { repairDuplicates: true }
+  );
+  if (!enriched.hotelOptions || enriched.hotelOptions.length === 0) {
     return {
-      ...plan,
-      hotelOptions: getDefaultHotelsForPlan(plan, locale),
+      ...enriched,
+      hotelOptions: getDefaultHotelsForPlan(enriched, locale),
     };
   }
-  return plan;
+  return enriched;
 }

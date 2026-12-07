@@ -43,7 +43,11 @@ import { useLanguage } from "@/context/LanguageContext";
 import { localizeCuratedPlan } from "@/lib/curated-plans-provider";
 import { getDefaultHotelsForPlan } from "@/data/default-hotels";
 import { getDefaultDiningAlternatives } from "@/data/default-dining";
-import { resolveActivityImage, resolveDiningImage } from "@/lib/image-resolver";
+import {
+  enrichPlanImages,
+  resolveActivityImage,
+  resolveDiningImage,
+} from "@/lib/image-resolver";
 
 interface ItineraryDashboardProps {
   plan: TravelPlan;
@@ -109,9 +113,26 @@ const getDinerOptionsForMeal = (
   locale: "zh" | "en"
 ): DiningAlternative[] => {
   if (!meal) return [];
+  const destStr = destinations.join(" + ");
+  const usedMealImages = new Set<string>();
+
   if (meal.allDiners && meal.allDiners.length > 0) {
-    return meal.allDiners;
+    return meal.allDiners.map((d) => {
+      const img =
+        d.image && d.image !== "/images/spot_kyoto_zen.jpg" && !usedMealImages.has(d.image)
+          ? d.image
+          : resolveDiningImage(d, destStr, usedMealImages);
+      usedMealImages.add(img);
+      return { ...d, image: img };
+    });
   }
+
+  const baseImg =
+    meal.image && meal.image !== "/images/spot_kyoto_zen.jpg"
+      ? meal.image
+      : resolveDiningImage(meal, destStr, usedMealImages);
+  usedMealImages.add(baseImg);
+
   const baseDiner: DiningAlternative = {
     restaurantName: meal.restaurantName,
     cuisineStyle: meal.cuisineStyle,
@@ -119,17 +140,27 @@ const getDinerOptionsForMeal = (
     elderKidSuitability: meal.elderKidSuitability,
     perPersonBudget: meal.perPersonBudget,
     addressOrDropOff: meal.addressOrDropOff,
-    image: meal.image,
+    coordinates: meal.coordinates,
+    image: baseImg,
     photoTip: meal.photoTip,
     googleRating: meal.googleRating,
     googleMapsUrl: meal.googleMapsUrl,
     dianpingUrl: meal.dianpingUrl,
   };
 
-  const existingAlts =
+  const rawAlts =
     meal.alternatives && meal.alternatives.length > 0
       ? meal.alternatives
       : getDefaultDiningAlternatives(destinations, meal.restaurantName, locale);
+
+  const existingAlts = rawAlts.map((alt) => {
+    const img =
+      alt.image && alt.image !== "/images/spot_kyoto_zen.jpg" && !usedMealImages.has(alt.image)
+        ? alt.image
+        : resolveDiningImage(alt, destStr, usedMealImages);
+    usedMealImages.add(img);
+    return { ...alt, image: img };
+  });
 
   return [baseDiner, ...existingAlts];
 };
@@ -341,7 +372,11 @@ export const ItineraryDashboard: React.FC<ItineraryDashboardProps> = ({
   const { locale, t } = useLanguage();
   const presetChips = locale === "en" ? PRESET_TWEAK_CHIPS_EN : PRESET_TWEAK_CHIPS_ZH;
   const [localPlan, setLocalPlan] = useState<TravelPlan>(() => {
-    const localized = localizeCuratedPlan(plan, locale);
+    const localized = enrichPlanImages(
+      localizeCuratedPlan(plan, locale),
+      undefined,
+      { repairDuplicates: !plan.id?.startsWith("curated_") }
+    );
     if (!localized.hotelOptions || localized.hotelOptions.length === 0) {
       localized.hotelOptions = getDefaultHotelsForPlan(localized, locale);
     }
@@ -383,7 +418,11 @@ export const ItineraryDashboard: React.FC<ItineraryDashboardProps> = ({
       return;
     }
 
-    const localized = localizeCuratedPlan(plan, locale);
+    const localized = enrichPlanImages(
+      localizeCuratedPlan(plan, locale),
+      undefined,
+      { repairDuplicates: !plan.id?.startsWith("curated_") }
+    );
     if (!localized.hotelOptions || localized.hotelOptions.length === 0) {
       localized.hotelOptions = getDefaultHotelsForPlan(localized, locale);
     }
@@ -752,6 +791,7 @@ export const ItineraryDashboard: React.FC<ItineraryDashboardProps> = ({
       elderKidSuitability: selectedDiner.elderKidSuitability || currentMeal.elderKidSuitability,
       perPersonBudget: selectedDiner.perPersonBudget,
       addressOrDropOff: selectedDiner.addressOrDropOff || currentMeal.addressOrDropOff,
+      coordinates: selectedDiner.coordinates || currentMeal.coordinates,
       image: selectedDiner.image,
       photoTip: selectedDiner.photoTip,
       googleRating: selectedDiner.googleRating,
@@ -1140,7 +1180,7 @@ export const ItineraryDashboard: React.FC<ItineraryDashboardProps> = ({
           )}
 
           {/* Daily Interactive Leaflet Map */}
-          <DailyMap day={currentDay} />
+          <DailyMap day={currentDay} destinations={localPlan.meta?.destinations} />
         </div>
 
         {/* Timeline Activities (with In-Place Actions) */}

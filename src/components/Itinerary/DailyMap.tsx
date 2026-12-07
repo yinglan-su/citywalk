@@ -1,58 +1,194 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
-import { ActivityStop, DayItinerary } from "@/types/itinerary";
-import { Navigation, Layers, ExternalLink } from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import "leaflet/dist/leaflet.css";
+import { ActivityStop, DayItinerary, DiningCard } from "@/types/itinerary";
+import { Navigation, ExternalLink } from "lucide-react";
 import { useLanguage } from "@/context/LanguageContext";
+import {
+  inferSpotCoordinates,
+  isInsideMainlandChina,
+  normalizeLatLng,
+  resolveCityReferenceCenter,
+  spreadOverlappingPins,
+} from "@/lib/geo-utils";
 
 interface DailyMapProps {
   day: DayItinerary;
+  destinations?: string[];
 }
 
-export const DailyMap: React.FC<DailyMapProps> = ({ day }) => {
+interface MapPinEntry {
+  kind: "activity" | "dining";
+  lat: number;
+  lng: number;
+  rawLat: number;
+  rawLng: number;
+  badge: string;
+  title: string;
+  subtitle: string;
+  detail: string;
+  gmapsQuery: string;
+}
+
+function escapeHtml(str: string | undefined): string {
+  if (!str) return "";
+  return str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+export const DailyMap: React.FC<DailyMapProps> = ({ day, destinations }) => {
   const { locale, t } = useLanguage();
   const mapContainerRef = useRef<HTMLDivElement | null>(null);
   const mapInstanceRef = useRef<any>(null);
   const tileLayerRef = useRef<any>(null);
 
-  const activities = (day.timeline || []).filter(
-    (t): t is ActivityStop =>
-      t.type === "activity" && Array.isArray(t.coordinates) && t.coordinates.length === 2
+  const destinationStr =
+    (destinations && destinations.length > 0
+      ? destinations.join(" + ")
+      : `${day.dateOrLabel || ""} ${day.theme || ""}`).trim();
+  const cityRef = useMemo(
+    () => resolveCityReferenceCenter(destinationStr),
+    [destinationStr]
   );
 
-  const center =
-    day.mapConfig?.center && day.mapConfig.center.length === 2
-      ? day.mapConfig.center
-      : activities.length > 0
-      ? activities[0].coordinates
-      : [39.9042, 116.4074];
+  const normalizedDayCenter = useMemo(
+    () => normalizeLatLng(day.mapConfig?.center, cityRef) || cityRef,
+    [day.mapConfig?.center, cityRef]
+  );
 
-  // Detect whether destination is in mainland China
-  const isMainlandChina =
-    center[0] >= 18.0 && center[0] <= 53.6 && center[1] >= 73.5 && center[1] <= 135.0;
+  const { pins, activityCoords, center } = useMemo(() => {
+    const rawPins: MapPinEntry[] = [];
+    const actCoordsList: [number, number][] = [];
 
-  // Default tile mode based on geography and locale
+    // 1. Collect all non-transit timeline stops (healing missing `type`, swapped [lng, lat], or missing coords)
+    let actNum = 0;
+    for (const item of day.timeline || []) {
+      if (!item || item.type === "transit") continue;
+      const act = item as ActivityStop;
+      if (!act.name) continue;
+
+      const resolved =
+        normalizeLatLng(act.coordinates, normalizedDayCenter) ||
+        inferSpotCoordinates(
+          `${act.name} ${act.dropOffPoint || ""} ${act.description || ""}`,
+          destinationStr,
+          normalizedDayCenter
+        );
+      if (!resolved) continue;
+
+      actNum += 1;
+      actCoordsList.push(resolved);
+      rawPins.push({
+        kind: "activity",
+        lat: resolved[0],
+        lng: resolved[1],
+        rawLat: resolved[0],
+        rawLng: resolved[1],
+        badge: String(actNum),
+        title: `${actNum}. ${act.name}`,
+        subtitle: act.timeSlot || "",
+        detail: act.dropOffPoint || "",
+        gmapsQuery: `${resolved[0]},${resolved[1]}`,
+      });
+    }
+
+    // 2. Collect recommended diners (lunch / dinner / supper) when coordinates or neighborhood can be resolved
+    const mealDefs: Array<{
+      meal: DiningCard | undefined;
+      badge: string;
+      labelZh: string;
+      labelEn: string;
+    }> = [
+      {
+        meal: day.meals?.lunch,
+        badge: locale === "en" ? "L" : "午",
+        labelZh: "午餐",
+        labelEn: "Lunch",
+      },
+      {
+        meal: day.meals?.dinner,
+        badge: locale === "en" ? "D" : "晚",
+        labelZh: "晚餐",
+        labelEn: "Dinner",
+      },
+      {
+        meal: day.meals?.supperOrSnack,
+        badge: locale === "en" ? "S" : "宵",
+        labelZh: "夜宵 / 甜品",
+        labelEn: "Supper / Cafe",
+      },
+    ];
+
+    const fallbackAnchor =
+      actCoordsList[0] || normalizedDayCenter || [35.6812, 139.7671];
+
+    for (const { meal, badge, labelZh, labelEn } of mealDefs) {
+      if (!meal || !meal.restaurantName) continue;
+      const mealCoords =
+        normalizeLatLng(meal.coordinates, fallbackAnchor) ||
+        inferSpotCoordinates(
+          `${meal.restaurantName} ${meal.addressOrDropOff || ""}`,
+          destinationStr,
+          null
+        );
+      if (!mealCoords) continue;
+
+      rawPins.push({
+        kind: "dining",
+        lat: mealCoords[0],
+        lng: mealCoords[1],
+        rawLat: mealCoords[0],
+        rawLng: mealCoords[1],
+        badge,
+        title: meal.restaurantName,
+        subtitle: `${locale === "en" ? labelEn : labelZh} · ${meal.cuisineStyle || ""}`,
+        detail: meal.addressOrDropOff || "",
+        gmapsQuery: encodeURIComponent(
+          `${meal.restaurantName} ${meal.addressOrDropOff || destinationStr}`.trim()
+        ),
+      });
+    }
+
+    const spreadPins = spreadOverlappingPins(rawPins);
+    const effectiveCenter: [number, number] =
+      actCoordsList[0] ||
+      normalizedDayCenter ||
+      (spreadPins[0] ? [spreadPins[0].lat, spreadPins[0].lng] : [35.6812, 139.7671]);
+
+    return {
+      pins: spreadPins,
+      activityCoords: actCoordsList,
+      center: effectiveCenter,
+    };
+  }, [day, destinationStr, normalizedDayCenter, locale]);
+
+  // Accurately detect Mainland China (excluding Japan, Korea, Taiwan, HK, Macau)
+  const isMainlandChina = isInsideMainlandChina(center[0], center[1]);
+
   const [mapLayer, setMapLayer] = useState<"amap" | "global">(
     isMainlandChina ? "amap" : "global"
   );
 
   useEffect(() => {
-    // Sync default layer if destination changes
     setMapLayer(isMainlandChina ? "amap" : "global");
   }, [isMainlandChina, day.dayNumber]);
 
   // Construct Google Maps full day directions URL
   const googleMapsRouteUrl = (() => {
-    if (activities.length === 0) return null;
-    if (activities.length === 1) {
-      const [lat, lng] = activities[0].coordinates;
+    if (activityCoords.length === 0) return null;
+    if (activityCoords.length === 1) {
+      const [lat, lng] = activityCoords[0];
       return `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`;
     }
-    const origin = activities[0].coordinates;
-    const dest = activities[activities.length - 1].coordinates;
-    const waypoints = activities
+    const origin = activityCoords[0];
+    const dest = activityCoords[activityCoords.length - 1];
+    const waypoints = activityCoords
       .slice(1, -1)
-      .map((a) => `${a.coordinates[0]},${a.coordinates[1]}`)
+      .map((c) => `${c[0]},${c[1]}`)
       .join("|");
 
     let url = `https://www.google.com/maps/dir/?api=1&origin=${origin[0]},${origin[1]}&destination=${dest[0]},${dest[1]}&travelmode=driving`;
@@ -65,20 +201,9 @@ export const DailyMap: React.FC<DailyMapProps> = ({ day }) => {
   useEffect(() => {
     let isMounted = true;
 
-    // Dynamically import Leaflet on client side
     import("leaflet").then((L) => {
       if (!isMounted || !mapContainerRef.current) return;
 
-      // Ensure leaflet styles are present
-      if (!document.getElementById("leaflet-css")) {
-        const link = document.createElement("link");
-        link.id = "leaflet-css";
-        link.rel = "stylesheet";
-        link.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css";
-        document.head.appendChild(link);
-      }
-
-      // Cleanup existing map instance if any
       if (mapInstanceRef.current) {
         mapInstanceRef.current.remove();
         mapInstanceRef.current = null;
@@ -88,19 +213,17 @@ export const DailyMap: React.FC<DailyMapProps> = ({ day }) => {
 
       const map = L.map(mapContainerRef.current, {
         center: [center[0], center[1]],
-        zoom: zoom,
+        zoom,
         zoomControl: true,
         attributionControl: false,
       });
 
       mapInstanceRef.current = map;
 
-      // Load chosen tile layer
       let tileUrl = "";
       let subdomains = ["1", "2", "3", "4"];
 
       if (mapLayer === "amap") {
-        // AutoNavi (AMap) Tiles
         tileUrl =
           "https://wprd01.is.autonavi.com/appmaptile?x={x}&y={y}&z={z}&lang=zh_cn&size=1&scl=1&style=7";
       } else {
@@ -109,7 +232,6 @@ export const DailyMap: React.FC<DailyMapProps> = ({ day }) => {
           tileUrl = `https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png?key=${cartoKey}`;
           subdomains = ["a", "b", "c", "d"];
         } else {
-          // OpenStreetMap standard tiles (Global, 100% Free, No API key required)
           tileUrl = "https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png";
           subdomains = ["a", "b", "c"];
         }
@@ -120,75 +242,94 @@ export const DailyMap: React.FC<DailyMapProps> = ({ day }) => {
         subdomains,
       }).addTo(map);
 
-      // Collect latLngs for polyline & bounding fit
-      const latLngs: [number, number][] = [];
+      const allBoundsPoints: [number, number][] = [];
+      const activityRoutePoints: [number, number][] = [];
 
-      activities.forEach((act, idx) => {
-        const [lat, lng] = act.coordinates;
-        latLngs.push([lat, lng]);
+      pins.forEach((pin) => {
+        allBoundsPoints.push([pin.lat, pin.lng]);
+        if (pin.kind === "activity") {
+          activityRoutePoints.push([pin.lat, pin.lng]);
+        }
+
+        const isActivity = pin.kind === "activity";
+        const bgColor = isActivity ? "#18181B" : "#9E825A";
+        const borderColor = isActivity ? "#C5A880" : "#FFFFFF";
+        const size = isActivity ? 28 : 26;
 
         const customIcon = L.divIcon({
           className: "custom-leaflet-marker",
           html: `
             <div style="
-              width: 28px;
-              height: 28px;
-              background-color: #18181B;
+              width: ${size}px;
+              height: ${size}px;
+              background-color: ${bgColor};
               color: #ffffff;
               border-radius: 50%;
               display: flex;
               align-items: center;
               justify-content: center;
               font-weight: 700;
-              font-size: 12px;
-              border: 2px solid #C5A880;
+              font-size: ${isActivity ? 12 : 11}px;
+              border: 2px solid ${borderColor};
               box-shadow: 0 2px 8px rgba(0,0,0,0.35);
-            ">${idx + 1}</div>
+            ">${escapeHtml(pin.badge)}</div>
           `,
-          iconSize: [28, 28],
-          iconAnchor: [14, 14],
-          popupAnchor: [0, -14],
+          iconSize: [size, size],
+          iconAnchor: [size / 2, size / 2],
+          popupAnchor: [0, -size / 2],
         });
 
-        const gmapsLink = `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`;
-        const marker = L.marker([lat, lng], { icon: customIcon }).addTo(map);
+        const gmapsLink = `https://www.google.com/maps/search/?api=1&query=${pin.gmapsQuery}`;
+        const marker = L.marker([pin.lat, pin.lng], {
+          icon: customIcon,
+          zIndexOffset: isActivity ? 200 : 100,
+        }).addTo(map);
 
         marker.bindPopup(`
-          <div style="font-family: inherit; font-size: 13px; padding: 2px; min-width: 170px;">
-            <strong style="color: #18181B; font-size: 14px;">${idx + 1}. ${act.name}</strong>
-            <div style="color: #71717A; font-size: 11px; margin-top: 3px;">⏰ ${act.timeSlot}</div>
-            <div style="color: #18181B; font-size: 11px; margin-top: 3px; font-weight: 500;">📍 ${act.dropOffPoint}</div>
-            <div style="margin-top: 8px; pt: 6px; border-top: 1px solid #E4E4E7;">
+          <div style="font-family: inherit; font-size: 13px; padding: 2px; min-width: 175px;">
+            <strong style="color: #18181B; font-size: 14px;">${escapeHtml(pin.title)}</strong>
+            ${
+              pin.subtitle
+                ? `<div style="color: #71717A; font-size: 11px; margin-top: 3px;">${escapeHtml(pin.subtitle)}</div>`
+                : ""
+            }
+            ${
+              pin.detail
+                ? `<div style="color: #18181B; font-size: 11px; margin-top: 3px; font-weight: 500;">📍 ${escapeHtml(pin.detail)}</div>`
+                : ""
+            }
+            <div style="margin-top: 8px; padding-top: 6px; border-top: 1px solid #E4E4E7;">
               <a href="${gmapsLink}" target="_blank" rel="noopener noreferrer" style="color: #2563EB; font-size: 11px; font-weight: 600; text-decoration: none; display: inline-flex; align-items: center; gap: 4px;">
-                🗺️ ${locale === "zh" ? "在 Google 地图中导航 ↗" : "Open in Google Maps ↗"}
+                ${locale === "zh" ? "在 Google 地图中导航 ↗" : "Open in Google Maps ↗"}
               </a>
             </div>
           </div>
         `);
       });
 
-      // Draw polyline connecting stops
-      if (latLngs.length > 1) {
-        L.polyline(latLngs, {
+      if (activityRoutePoints.length > 1) {
+        L.polyline(activityRoutePoints, {
           color: "#18181B",
           weight: 3.5,
           opacity: 0.85,
           dashArray: "5, 7",
         }).addTo(map);
-
-        // Fit bounds smoothly with padding
-        map.fitBounds(L.latLngBounds(latLngs), {
-          padding: [30, 30],
-          maxZoom: 15,
-        });
       }
 
-      // Invalidate map size after render to fix grey tile artifacts
+      if (allBoundsPoints.length > 1) {
+        map.fitBounds(L.latLngBounds(allBoundsPoints), {
+          padding: [36, 36],
+          maxZoom: 15,
+        });
+      } else if (allBoundsPoints.length === 1) {
+        map.setView(allBoundsPoints[0], 14);
+      }
+
       setTimeout(() => {
         if (mapInstanceRef.current) {
           mapInstanceRef.current.invalidateSize();
         }
-      }, 300);
+      }, 250);
     });
 
     return () => {
@@ -198,14 +339,12 @@ export const DailyMap: React.FC<DailyMapProps> = ({ day }) => {
         mapInstanceRef.current = null;
       }
     };
-  }, [day, mapLayer, locale]);
+  }, [pins, center, day.mapConfig?.zoom, mapLayer, locale]);
 
   return (
     <div className="relative w-full h-64 sm:h-80 rounded-2xl overflow-hidden border border-stone-200 shadow-inner bg-stone-100 z-10 my-4">
-      {/* Map Element */}
       <div ref={mapContainerRef} className="w-full h-full" />
 
-      {/* Top Left: Google Maps Navigation Button */}
       {googleMapsRouteUrl && (
         <div className="absolute top-3 left-3 z-[400] flex items-center gap-2">
           <a
@@ -222,7 +361,6 @@ export const DailyMap: React.FC<DailyMapProps> = ({ day }) => {
         </div>
       )}
 
-      {/* Top Right: Layer Switcher Pill */}
       <div className="absolute top-3 right-3 z-[400] flex items-center gap-1.5 bg-white/95 backdrop-blur-sm p-1 rounded-full text-[11px] font-medium text-zinc-700 shadow-md border border-stone-200/90">
         <button
           type="button"
@@ -250,7 +388,6 @@ export const DailyMap: React.FC<DailyMapProps> = ({ day }) => {
         </button>
       </div>
 
-      {/* Bottom Right: Smart indicator */}
       <div className="absolute bottom-2 right-2 z-[400] bg-white/80 backdrop-blur-xs px-2 py-0.5 rounded text-[10px] text-zinc-500 border border-stone-200 pointer-events-none">
         {mapLayer === "amap"
           ? locale === "en"
