@@ -460,13 +460,79 @@ export const ItineraryDashboard: React.FC<ItineraryDashboardProps> = ({
     setTimeout(() => setToastMessage(null), 3000);
   };
 
-  const handleShareLink = () => {
-    try {
+  const copyTextWithFallback = async (text: string): Promise<void> => {
+    if (navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return;
+      } catch {
+        // Fall through to execCommand fallback
+      }
+    }
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.top = "-9999px";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    if (!ok) {
+      throw new Error("Copy failed");
+    }
+  };
+
+  const handleShareLink = async () => {
+    const buildShareUrl = async (): Promise<string> => {
+      try {
+        const resp = await fetch("/api/share", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ plan: localPlan }),
+        });
+        const data = await resp.json();
+        if (resp.ok && data?.success && data?.savedToCloud && data?.code) {
+          const shortPath = `/s/${data.code}`;
+          if (window.location.pathname !== shortPath) {
+            window.history.replaceState(null, "", shortPath);
+          }
+          return `${window.location.origin}${shortPath}`;
+        }
+      } catch {
+        // Fallback to client-side hash link if cloud endpoint is unreachable
+      }
       const compressed = compressPlan(localPlan);
-      const shareUrl = `${window.location.origin}/#plan=${compressed}`;
-      navigator.clipboard.writeText(shareUrl);
+      if (!compressed) throw new Error("Compress failed");
+      return `${window.location.origin}/#plan=${compressed}`;
+    };
+
+    const urlPromise = buildShareUrl();
+
+    try {
+      if (
+        typeof ClipboardItem !== "undefined" &&
+        typeof navigator.clipboard?.write === "function"
+      ) {
+        try {
+          const item = new ClipboardItem({
+            "text/plain": urlPromise.then(
+              (url) => new Blob([url], { type: "text/plain" })
+            ),
+          });
+          await navigator.clipboard.write([item]);
+        } catch {
+          const resolvedUrl = await urlPromise;
+          await copyTextWithFallback(resolvedUrl);
+        }
+      } else {
+        const resolvedUrl = await urlPromise;
+        await copyTextWithFallback(resolvedUrl);
+      }
+
       showToast(t("linkCopied"));
-    } catch (err) {
+    } catch {
       showToast(t("copyFailed"));
     }
   };

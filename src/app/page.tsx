@@ -42,21 +42,47 @@ export default function Home() {
         }
       } else if (viewParam === "saved") {
         setViewMode("saved");
+
+      // Check ?s=<code > short share link
+      const shareId = params.get("s");
+      if (shareId) {
+        fetch(`/api/share?id=${encodeURIComponent(shareId)}`)
+          .then((r) => r.json())
+          .then((data) => {
+            if (data?.success && data?.plan) {
+              setCurrentPlan(data.plan);
+              setViewMode("itinerary");
+              saveLocalPlan(data.plan);
+              updateSavedCount();
+            }
+          })
+          .catch(() => {});
       }
 
-      // Check URL Hash for shared compressed plan (Zero-database instant link sharing!)
-      if (window.location.hash.includes("#plan=")) {
-        const match = window.location.hash.match(/#plan=([^&]+)/);
-        if (match && match[1]) {
-          const decompressed = decompressPlan(match[1]);
-          if (decompressed) {
-            setCurrentPlan(decompressed);
-            setViewMode("itinerary");
-            saveLocalPlan(decompressed);
-            updateSavedCount();
-          }
+      // Check URL Hash for shared compressed plan (works on initial load AND same-tab hash paste!)
+      const tryLoadHashPlan = () => {
+        const hash = window.location.hash || "";
+        if (!hash.includes("plan=")) return;
+        const idx = hash.indexOf("plan=");
+        const rawEncoded = hash.slice(idx + "plan=".length).split("&")[0];
+        if (!rawEncoded) return;
+        const decompressed = decompressPlan(rawEncoded);
+        if (decompressed) {
+          setCurrentPlan(decompressed);
+          setViewMode("itinerary");
+          saveLocalPlan(decompressed);
+          updateSavedCount();
+          window.scrollTo({ top: 0, behavior: "smooth" });
         }
-      }
+      };
+
+      tryLoadHashPlan();
+      window.addEventListener("hashchange", tryLoadHashPlan);
+      window.addEventListener("popstate", tryLoadHashPlan);
+      return () => {
+        window.removeEventListener("hashchange", tryLoadHashPlan);
+        window.removeEventListener("popstate", tryLoadHashPlan);
+      };
     }
   }, []);
 
@@ -165,6 +191,9 @@ export default function Home() {
             <ItineraryDashboard
               plan={currentPlan}
               onBack={() => {
+                if (typeof window !== "undefined" && window.location.hash.includes("plan=")) {
+                  window.history.replaceState(null, "", window.location.pathname);
+                }
                 setViewMode("home");
                 window.scrollTo({ top: 0, behavior: "smooth" });
               }}

@@ -16,13 +16,36 @@ export function compressPlan(plan: TravelPlan): string {
   }
 }
 
+function sanitizeEncodedPlanPayload(raw: string): string {
+  let s = raw.trim();
+  s = s.replace(/^[#?]*plan=/i, "");
+  // Percent-decode %2B / %24 / %2D while preserving literal '+' signs
+  if (/%[0-9A-Fa-f]{2}/.test(s)) {
+    try {
+      s = decodeURIComponent(s.replace(/\+/g, "%2B"));
+    } catch {
+      s = s
+        .replace(/%2B/gi, "+")
+        .replace(/%24/gi, "$")
+        .replace(/%2D/gi, "-");
+    }
+  }
+  // Any spaces came from '+' being URL-form-decoded
+  s = s.replace(/\s+/g, "+");
+  // Trim any trailing non-LZString characters (e.g. punctuation attached in chat)
+  s = s.replace(/[^A-Za-z0-9+\-$]+$/g, "");
+  return s;
+}
+
 /**
  * Decompresses an itinerary from a URL-safe encoded string
  */
 export function decompressPlan(encoded: string): TravelPlan | null {
   try {
     if (!encoded) return null;
-    const jsonStr = LZString.decompressFromEncodedURIComponent(encoded);
+    const cleaned = sanitizeEncodedPlanPayload(encoded);
+    if (!cleaned) return null;
+    const jsonStr = LZString.decompressFromEncodedURIComponent(cleaned);
     if (!jsonStr) return null;
     return JSON.parse(jsonStr) as TravelPlan;
   } catch (err) {
