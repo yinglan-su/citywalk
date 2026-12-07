@@ -1,6 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
-import { GoogleGenAI, Type } from "@google/genai";
-import { getNextApiKey, FALLBACK_MODELS } from "@/lib/gemini";
+import { Type } from "@google/genai";
+import {
+  formatGeminiUserError,
+  generateStructuredGeminiJson,
+} from "@/lib/gemini-client";
 import { HotelOption } from "@/types/itinerary";
 
 export const maxDuration = 30;
@@ -17,24 +20,35 @@ const hotelOptionsSchema = {
           name: { type: Type.STRING },
           starOrStyle: {
             type: Type.STRING,
-            description: "Star rating or aesthetic style e.g. 五星奢华 · 地标双子塔海景 or Boutique Heritage Villa",
+            description:
+              "Star rating or aesthetic style e.g. 五星奢华 · 地标双子塔海景 or Boutique Heritage Villa",
           },
           priceRange: {
             type: Type.STRING,
-            description: "Price per night e.g. ¥900 - ¥1,500 / 晚 or $140 - $220 / night",
+            description:
+              "Price per night e.g. ¥900 - ¥1,500 / 晚 or $140 - $220 / night",
           },
           locationDetail: {
             type: Type.STRING,
-            description: "Precise district and neighborhood context for drop-off and walking convenience",
+            description:
+              "Precise district and neighborhood context for drop-off and walking convenience",
           },
           highlights: {
             type: Type.ARRAY,
             items: { type: Type.STRING },
-            description: "2-3 concise bullet points highlighting key amenities, views, or accessibility",
+            description:
+              "2-3 concise bullet points highlighting key amenities, views, or accessibility",
           },
           isSelected: { type: Type.BOOLEAN },
         },
-        required: ["id", "name", "starOrStyle", "priceRange", "locationDetail", "highlights"],
+        required: [
+          "id",
+          "name",
+          "starOrStyle",
+          "priceRange",
+          "locationDetail",
+          "highlights",
+        ],
       },
     },
   },
@@ -42,6 +56,7 @@ const hotelOptionsSchema = {
 };
 
 export async function POST(req: NextRequest) {
+  let reqLocale = "zh";
   try {
     const body = await req.json();
     const {
@@ -52,10 +67,12 @@ export async function POST(req: NextRequest) {
       currentHotels = [],
       locale = "zh",
     } = body;
+    reqLocale = locale;
 
-    const destString = Array.isArray(destinations) && destinations.length > 0
-      ? destinations.join(", ")
-      : "目的地";
+    const destString =
+      Array.isArray(destinations) && destinations.length > 0
+        ? destinations.join(", ")
+        : "目的地";
 
     const isEn = locale === "en";
 
@@ -71,62 +88,37 @@ Rules:
 
     const userPrompt = `Please recommend 3-4 top hotels in ${destString} tailored to the request: ${instruction || "Provide 3-4 premium curated hotels with convenient access and great comfort."}`;
 
-    let lastError: unknown = null;
-    let rawText = "";
-
-    for (const model of FALLBACK_MODELS) {
-      try {
-        const apiKey = getNextApiKey();
-        const ai = new GoogleGenAI({ apiKey });
-
-        const response = await ai.models.generateContent({
-          model,
-          contents: [{ role: "user", parts: [{ text: userPrompt }] }],
-          config: {
-            systemInstruction: systemPrompt,
-            responseMimeType: "application/json",
-            responseJsonSchema: hotelOptionsSchema,
-          },
-        });
-
-        rawText = response.text ?? "";
-        if (rawText) {
-          lastError = null;
-          break;
-        }
-      } catch (err) {
-        console.warn(`Hotel tweak model ${model} failed, trying next:`, err);
-        lastError = err;
-        continue;
-      }
-    }
-
-    if (lastError && !rawText) {
-      throw lastError;
-    }
+    const rawText = await generateStructuredGeminiJson({
+      systemInstruction: systemPrompt,
+      userPrompt,
+      responseJsonSchema: hotelOptionsSchema,
+    });
 
     const data = JSON.parse(rawText);
-    const hotelOptions: HotelOption[] = (data.hotelOptions || []).map((h: any, idx: number) => ({
-      id: h.id || `rec_hotel_${Date.now()}_${idx}`,
-      name: h.name,
-      starOrStyle: h.starOrStyle,
-      priceRange: h.priceRange,
-      locationDetail: h.locationDetail,
-      highlights: Array.isArray(h.highlights) ? h.highlights : [],
-      isSelected: idx === 0,
-    }));
+    const hotelOptions: HotelOption[] = (data.hotelOptions || []).map(
+      (h: any, idx: number) => ({
+        id: h.id || `rec_hotel_${Date.now()}_${idx}`,
+        name: h.name,
+        starOrStyle: h.starOrStyle,
+        priceRange: h.priceRange,
+        locationDetail: h.locationDetail,
+        highlights: Array.isArray(h.highlights) ? h.highlights : [],
+        isSelected: idx === 0,
+      })
+    );
 
     return NextResponse.json({
       success: true,
       hotelOptions,
     });
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error("Hotel tweak error:", error);
-    return NextResponse.json(
-      {
-        error: error.message || "推荐酒店时遇到问题，请重试",
-      },
-      { status: 500 }
+    const { status, message } = formatGeminiUserError(
+      error,
+      reqLocale,
+      "推荐酒店时遇到问题，请稍后重试",
+      "Unable to recommend hotels right now. Please try again shortly."
     );
+    return NextResponse.json({ error: message }, { status });
   }
 }

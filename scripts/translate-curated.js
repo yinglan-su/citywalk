@@ -3,15 +3,19 @@ const fs = require("fs");
 const path = require("path");
 
 const env = fs.readFileSync(".env.local", "utf8");
-const keys = env
-  .split("\n")
-  .find((l) => l.startsWith("GEMINI_API_KEYS="))
-  .split("=")[1]
-  .split(",")
-  .map((k) => k.trim().replace(/['"]/g, ""))
-  .filter(Boolean);
+const singleLine = env.split("\n").find((l) => l.startsWith("GEMINI_API_KEY="));
+const multiLine = env.split("\n").find((l) => l.startsWith("GEMINI_API_KEYS="));
+const rawKey = singleLine
+  ? singleLine.slice("GEMINI_API_KEY=".length)
+  : multiLine
+  ? multiLine.slice("GEMINI_API_KEYS=".length).split(",")[0]
+  : "";
+const apiKey = rawKey.trim().replace(/['"]/g, "");
+if (!apiKey) {
+  throw new Error("Missing GEMINI_API_KEY in .env.local");
+}
 
-console.log(`Loaded ${keys.length} Gemini API keys.`);
+console.log("Loaded single Gemini API key.");
 
 const plans = JSON.parse(fs.readFileSync("scratch_curated.json", "utf8"));
 console.log(`Loaded ${plans.length} curated plans to translate.`);
@@ -25,9 +29,11 @@ if (fs.existsSync(outPath)) {
   } catch (e) {}
 }
 
-async function translatePlan(plan, keyIdx) {
-  const apiKey = keys[keyIdx % keys.length];
-  const ai = new GoogleGenAI({ apiKey });
+async function translatePlan(plan) {
+  let useVertex = process.env.GOOGLE_GENAI_USE_VERTEXAI === "true";
+  let ai = useVertex
+    ? new GoogleGenAI({ vertexai: true, apiKey })
+    : new GoogleGenAI({ apiKey });
 
   const prompt = `You are a professional luxury slow-travel writer and bilingual travel designer. Translate this entire travel plan JSON from Chinese into natural, elegant, fluent English.
 
@@ -88,9 +94,18 @@ JSON to translate:
       }
       throw new Error("Invalid parsed structure");
     } catch (err) {
-      console.warn(`[Attempt ${attempt}/3] ${plan.id} failed with key ${keyIdx}: ${err.message}`);
-      keyIdx = (keyIdx + 1) % keys.length;
-      await new Promise((r) => setTimeout(r, 2000 * attempt));
+      if (
+        !useVertex &&
+        apiKey.startsWith("AQ.") &&
+        /API_KEY_INVALID|API key not valid|PERMISSION_DENIED/i.test(err.message || "")
+      ) {
+        useVertex = true;
+        ai = new GoogleGenAI({ vertexai: true, apiKey });
+        attempt--;
+        continue;
+      }
+      console.warn(`[Attempt ${attempt}/3] ${plan.id} failed: ${err.message}`);
+      await new Promise((r) => setTimeout(r, 2000 * Math.pow(2, attempt - 1)));
     }
   }
 
@@ -117,7 +132,7 @@ async function run() {
       }
 
       try {
-        const translated = await translatePlan(plan, idx + workerId);
+        const translated = await translatePlan(plan);
         results[plan.id] = translated;
         translatedList.push(translated);
         fs.writeFileSync(outPath, JSON.stringify(results, null, 2), "utf8");

@@ -1,29 +1,13 @@
-import { GoogleGenAI, Type } from "@google/genai";
+import { Type } from "@google/genai";
 import { TravelPlan, WizardConfig } from "@/types/itinerary";
 import { enrichPlanImages } from "@/lib/image-resolver";
+import {
+  FALLBACK_MODELS,
+  generateStructuredGeminiJson,
+  getGeminiApiKey,
+} from "@/lib/gemini-client";
 
-let keyIndex = 0;
-
-export function getNextApiKey(): string {
-  const keys = (process.env.GEMINI_API_KEYS ?? "")
-    .split(",")
-    .map((k) => k.trim())
-    .filter(Boolean);
-  if (keys.length === 0) {
-    throw new Error("No GEMINI_API_KEYS configured. Please check .env.local");
-  }
-  const key = keys[keyIndex % keys.length];
-  keyIndex = (keyIndex + 1) % keys.length;
-  return key;
-}
-
-export const FALLBACK_MODELS = [
-  "gemini-2.5-flash",
-  "gemini-3.5-flash",
-  "gemini-2.5-flash-lite",
-  "gemini-3.8-flash",
-  "gemini-3.7-flash",
-] as const;
+export { FALLBACK_MODELS, getGeminiApiKey };
 
 // ---------------------------------------------------------------------------
 // Schema definition for Gemini Structured Outputs
@@ -476,41 +460,11 @@ export async function generateTravelPlan(config: WizardConfig): Promise<TravelPl
   const systemPrompt = buildSystemPrompt(config);
   const userPrompt = `Please plan an in-depth, actionable, and seamless ${config.durationDays}-day itinerary for ${config.destinations}.`;
 
-  let lastError: unknown = null;
-  let rawText = "";
-
-  for (const model of FALLBACK_MODELS) {
-    try {
-      const apiKey = getNextApiKey();
-      const ai = new GoogleGenAI({ apiKey });
-
-      const response = await ai.models.generateContent({
-        model,
-        contents: [
-          { role: "user", parts: [{ text: userPrompt }] }
-        ],
-        config: {
-          systemInstruction: systemPrompt,
-          responseMimeType: "application/json",
-          responseJsonSchema: travelPlanSchema,
-        },
-      });
-
-      rawText = response.text ?? "";
-      if (rawText) {
-        lastError = null;
-        break;
-      }
-    } catch (err) {
-      console.warn(`Model ${model} failed, trying next fallback:`, err);
-      lastError = err;
-      continue;
-    }
-  }
-
-  if (lastError && !rawText) {
-    throw lastError;
-  }
+  const rawText = await generateStructuredGeminiJson({
+    systemInstruction: systemPrompt,
+    userPrompt,
+    responseJsonSchema: travelPlanSchema,
+  });
 
   // Parse structured JSON
   const rawObj = JSON.parse(rawText);
@@ -595,29 +549,11 @@ USER MODIFICATION REQUEST:
 
 Please return the updated Day ${targetDay.dayNumber} JSON adhering to the schema.`;
 
-      let rawDayText = "";
-      for (const model of FALLBACK_MODELS) {
-        try {
-          const apiKey = getNextApiKey();
-          const ai = new GoogleGenAI({ apiKey });
-
-          const response = await ai.models.generateContent({
-            model,
-            contents: [{ role: "user", parts: [{ text: singleDayUserPrompt }] }],
-            config: {
-              systemInstruction: singleDaySystemPrompt,
-              responseMimeType: "application/json",
-              responseJsonSchema: dayItinerarySchema,
-            },
-          });
-
-          rawDayText = response.text ?? "";
-          if (rawDayText) break;
-        } catch (err) {
-          console.warn(`Single-day tweak with model ${model} failed, trying next fallback:`, err);
-          continue;
-        }
-      }
+      const rawDayText = await generateStructuredGeminiJson({
+        systemInstruction: singleDaySystemPrompt,
+        userPrompt: singleDayUserPrompt,
+        responseJsonSchema: dayItinerarySchema,
+      });
 
       if (rawDayText) {
         const rawDayObj = JSON.parse(rawDayText);
@@ -663,41 +599,11 @@ ${JSON.stringify(existingPlan)}
 
 Please apply this instruction: "${instruction}" and return the updated TravelPlan JSON.`;
 
-  let lastError: unknown = null;
-  let rawText = "";
-
-  for (const model of FALLBACK_MODELS) {
-    try {
-      const apiKey = getNextApiKey();
-      const ai = new GoogleGenAI({ apiKey });
-
-      const response = await ai.models.generateContent({
-        model,
-        contents: [
-          { role: "user", parts: [{ text: userPrompt }] }
-        ],
-        config: {
-          systemInstruction: systemPrompt,
-          responseMimeType: "application/json",
-          responseJsonSchema: travelPlanSchema,
-        },
-      });
-
-      rawText = response.text ?? "";
-      if (rawText) {
-        lastError = null;
-        break;
-      }
-    } catch (err) {
-      console.warn(`Model ${model} failed tweaking, trying next fallback:`, err);
-      lastError = err;
-      continue;
-    }
-  }
-
-  if (lastError && !rawText) {
-    throw lastError;
-  }
+  const rawText = await generateStructuredGeminiJson({
+    systemInstruction: systemPrompt,
+    userPrompt,
+    responseJsonSchema: travelPlanSchema,
+  });
 
   const rawObj = JSON.parse(rawText);
   const normalizedDays = normalizeDays(rawObj.days || existingPlan.days);
